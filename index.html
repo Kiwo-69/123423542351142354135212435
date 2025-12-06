@@ -1,0 +1,215 @@
+# Python MVP (unchanged)
+
+import cv2
+import numpy as np
+
+# ==========================
+# MVP: DETECT 2 FIELD MARKERS + 1 LIGHT MARKER
+# USING ArUco MARKERS
+# ==========================
+
+# Load ArUco dictionary
+aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+params = cv2.aruco.DetectorParameters()
+detector = cv2.aruco.ArucoDetector(aruco_dict, params)
+
+# IDs:
+# 10, 20 = field corners
+# 30 = light marker
+
+cap = cv2.VideoCapture(0)
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    corners, ids, _ = detector.detectMarkers(frame)
+
+    field_points = {}
+    light_pos = None
+
+    if ids is not None:
+        for c, i in zip(corners, ids.flatten()):
+            if i == 10 or i == 20:  # field markers
+                center = np.mean(c[0], axis=0)
+                field_points[i] = center
+
+            if i == 30:  # light marker
+                light_pos = np.mean(c[0], axis=0)
+
+        # Draw markers
+        cv2.aruco.drawDetectedMarkers(frame, corners, ids)
+
+        # Draw field rectangle if 2 corners detected
+        if 10 in field_points and 20 in field_points:
+            p1 = field_points[10].astype(int)
+            p2 = field_points[20].astype(int)
+            cv2.rectangle(frame, tuple(p1), tuple(p2), (0,255,0), 2)
+
+        # Draw light marker
+        if light_pos is not None:
+            cv2.circle(frame, tuple(light_pos.astype(int)), 10, (255,255,0), -1)
+
+    cv2.imshow("MVP AR Field", frame)
+
+    if cv2.waitKey(1) == 27:
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+
+
+---
+
+<!-- HTML/JS MVP: detect 2 field markers + 1 light marker using colored squares -->
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>AR Shadow MVP (HTML)</title>
+  <style>
+    body { font-family: Arial, sans-serif; background:#111; color:#eee; display:flex; gap:20px; padding:20px }
+    #video, #canvas { border:1px solid #444; }
+    #controls { display:flex; flex-direction:column; gap:8px }
+    .legend { display:flex; gap:8px; align-items:center }
+    .sw { width:18px; height:18px; }
+  </style>
+</head>
+<body>
+  <div>
+    <video id="video" width="640" height="480" autoplay muted playsinline></video>
+    <canvas id="canvas" width="640" height="480"></canvas>
+  </div>
+  <div id="controls">
+    <h3>MVP: markers (print squares)</h3>
+    <div class="legend"><div class="sw" style="background:red"></div> Field marker A (red)</div>
+    <div class="legend"><div class="sw" style="background:lime"></div> Field marker B (lime)</div>
+    <div class="legend"><div class="sw" style="background:blue"></div> Light marker (blue)</div>
+    <p>Place red + lime as opposite corners of rectangle, blue = light source.</p>
+    <button id="toggle">Start/Stop</button>
+  </div>
+
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let streaming = false;
+let rafId = null;
+
+async function startCamera(){
+  const stream = await navigator.mediaDevices.getUserMedia({ video:true });
+  video.srcObject = stream;
+  await video.play();
+  streaming = true;
+  loop();
+}
+
+function stopCamera(){
+  const s = video.srcObject;
+  if(s) s.getTracks().forEach(t=>t.stop());
+  streaming = false;
+  if(rafId) cancelAnimationFrame(rafId);
+}
+
+function detectColorCenters(imageData, w, h, color){
+  // simple color threshold in RGB space
+  const data = imageData.data;
+  let sumX=0,sumY=0,count=0;
+  for(let y=0;y<h;y+=2){ // step for speed
+    for(let x=0;x<w;x+=2){
+      const i = (y*w + x)*4;
+      const r = data[i], g=data[i+1], b=data[i+2];
+      if(color==='red'){
+        if(r>120 && r>g+40 && r>b+40){ sumX+=x; sumY+=y; count++; }
+      } else if(color==='lime'){
+        if(g>120 && g>r+40 && g>b+40){ sumX+=x; sumY+=y; count++; }
+      } else if(color==='blue'){
+        if(b>120 && b>r+40 && b>g+40){ sumX+=x; sumY+=y; count++; }
+      }
+    }
+  }
+  if(count===0) return null;
+  return { x: sumX/count, y: sumY/count };
+}
+
+function loop(){
+  if(video.readyState===video.HAVE_ENOUGH_DATA){
+    ctx.drawImage(video,0,0,canvas.width,canvas.height);
+    const img = ctx.getImageData(0,0,canvas.width,canvas.height);
+
+    const red = detectColorCenters(img, canvas.width, canvas.height, 'red');
+    const lime = detectColorCenters(img, canvas.width, canvas.height, 'lime');
+    const blue = detectColorCenters(img, canvas.width, canvas.height, 'blue');
+
+    // overlay
+    ctx.putImageData(img,0,0);
+    ctx.save();
+    ctx.lineWidth = 2;
+
+    if(red){
+      ctx.beginPath(); ctx.arc(red.x, red.y, 8,0,Math.PI*2); ctx.fillStyle='rgba(255,0,0,0.7)'; ctx.fill();
+    }
+    if(lime){
+      ctx.beginPath(); ctx.arc(lime.x, lime.y, 8,0,Math.PI*2); ctx.fillStyle='rgba(0,255,0,0.7)'; ctx.fill();
+    }
+    if(red && lime){
+      // draw rectangle from two opposite corners
+      ctx.strokeStyle='lime';
+      const x = Math.min(red.x, lime.x), y = Math.min(red.y, lime.y);
+      const w = Math.abs(red.x - lime.x), h = Math.abs(red.y - lime.y);
+      ctx.strokeRect(x,y,w,h);
+
+      // try to detect object inside: simple dark contour by threshold
+      const obj = detectDarkBlob(img, Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      if(obj){
+        ctx.beginPath(); ctx.ellipse(obj.x, obj.y, obj.rx, obj.ry, 0, 0, Math.PI*2);
+        ctx.strokeStyle='yellow'; ctx.stroke();
+
+        // draw shadow: project ellipse away from blue marker (light)
+        if(blue){
+          // vector from light to object center
+          const vx = obj.x - blue.x; const vy = obj.y - blue.y;
+          // shadow offset scales with distance (simple)
+          const dist = Math.hypot(vx,vy);
+          const k = Math.min(2 + dist/200, 6);
+          const sx = obj.x + vx * k;
+          const sy = obj.y + vy * k;
+          ctx.beginPath(); ctx.ellipse(sx, sy, obj.rx*k, obj.ry*k*0.6, 0, 0, Math.PI*2);
+          ctx.fillStyle='rgba(0,0,0,0.45)'; ctx.fill();
+        }
+      }
+    }
+
+    if(blue){ ctx.beginPath(); ctx.arc(blue.x, blue.y, 10,0,Math.PI*2); ctx.fillStyle='rgba(0,0,255,0.7)'; ctx.fill(); }
+
+    ctx.restore();
+  }
+  rafId = requestAnimationFrame(loop);
+}
+
+function detectDarkBlob(img, ox, oy, ow, oh){
+  const data = img.data; const w = img.width;
+  let sumX=0,sumY=0,count=0, minX=9999,minY=9999,maxX=0,maxY=0;
+  for(let y=oy;y<oy+oh;y+=2){
+    for(let x=ox;x<ox+ow;x+=2){
+      const i=(y*w+x)*4; const r=data[i], g=data[i+1], b=data[i+2];
+      const lum = 0.2126*r + 0.7152*g + 0.0722*b;
+      if(lum<100){ sumX+=x; sumY+=y; count++; minX=Math.min(minX,x); minY=Math.min(minY,y); maxX=Math.max(maxX,x); maxY=Math.max(maxY,y); }
+    }
+  }
+  if(count===0) return null;
+  const cx = sumX/count, cy=sumY/count;
+  const rx = Math.max(8, (maxX-minX)/2);
+  const ry = Math.max(8, (maxY-minY)/2);
+  return { x:cx, y:cy, rx:rx, ry:ry };
+}
+
+// start/stop button
+document.getElementById('toggle').onclick = ()=>{
+  if(streaming) stopCamera(); else startCamera();
+};
+
+</script>
+</body>
+</html>
